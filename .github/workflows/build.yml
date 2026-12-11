@@ -1,0 +1,70 @@
+name: build ipa
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pick newest Xcode
+        run: |
+          XC=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          echo "Using $XC"
+          sudo xcode-select -s "$XC"
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate project
+        run: xcodegen generate
+
+      # Unsigned on purpose: Sideloadly / AltStore re-sign with your own
+      # Apple ID on the way onto the phone, so no certificates live here.
+      # -continue-building-after-errors makes one run report every error
+      # instead of stopping at the first failing file.
+      - name: Build
+        run: |
+          set +e
+          xcodebuild \
+            -project Sonora.xcodeproj \
+            -scheme Sonora \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            OTHER_SWIFT_FLAGS='$(inherited) -continue-building-after-errors' \
+            build > build.log 2>&1
+          status=$?
+          grep -E "error:|BUILD (SUCCEEDED|FAILED)" build.log | sort -u | head -150
+          exit $status
+
+      - name: Package .ipa
+        run: |
+          APP=build/Build/Products/Release-iphoneos/Sonora.app
+          test -f "$APP/Sonora" || { echo "no app binary at $APP"; exit 1; }
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry Sonora.ipa Payload
+          ls -la Sonora.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sonora-ipa
+          path: Sonora.ipa
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
